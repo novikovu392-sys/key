@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MAXnet — Firebase</title>
+</head>
+<body topmargin="50" leftmargin="50" text="#101010">
+<form name="AccessControlForm" onsubmit="return false;">
+<table class="Entry">
+<tr><td>Ваш IP адрес:</td><td><b>172.19.33.199</b>&nbsp;(172.19.33.199/32)<br></td></tr>
+<tr><td valign="top">Состояние:</td><td><font id="statusColor" color="green"><b id="statusText">Подключение к Firebase…</b></font><br></td></tr>
+<tr><td>Пароль:</td><td><input type="password" name="password" size="12">&nbsp;&nbsp;<a href="#" id="changePassword">изменить</a></td></tr>
+<tr><td></td><td><input type="button" name="blockbtn" value="Заблокировать" id="block"><input type="button" value="Разблокировать" id="unblock"></td></tr>
+<tr><td colspan="2">&nbsp;</td></tr>
+<tr><td colspan="2" align="center"><b><u>Значения</u></b></td></tr>
+<tr><td colspan="2" align="center">
+<table class="Normal" width="100%">
+<tr><td align="center"><b>Ключ</b></td><td align="center"><b>Значение</b></td><td></td></tr>
+<tbody id="rows"></tbody>
+<tr><td colspan="2"></td><td align="center"><input type="button" value="Добавить" id="add"></td></tr>
+</table>
+</td></tr>
+<tr><td colspan="2">&nbsp;</td></tr>
+<tr><td colspan="2" align="center"><b><u>Действия по расписанию</u></b></td></tr>
+<tr><td colspan="2" align="center">
+<table class="Normal" width="100%">
+<tr><td align="center"><b>День</b></td><td align="center"><b>Время</b></td><td align="center"><b>Действие</b></td><td></td></tr>
+<tr>
+<td align="center">
+<select id="scheduleDay">
+<option value="1">Понедельник</option><option value="2">Вторник</option>
+<option value="3">Среда</option><option value="4">Четверг</option>
+<option value="5">Пятница</option><option value="6">Суббота</option>
+<option value="7">Воскресенье</option><option value="8">Рабочие (Пон. - Пят.)</option>
+<option value="9">Выходные (Суб., Воск.)</option>
+</select>
+</td>
+<td align="center"><select id="scheduleHour"></select> : <select id="scheduleMinute"></select></td>
+<td align="center"><select id="scheduleAction"><option value="L">Заблокировать</option><option value="U">Разблокировать</option></select></td>
+<td align="center"><input type="button" value="Добавить" id="addSchedule"></td>
+</tr>
+<tbody id="scheduleRows"></tbody>
+<tr><td colspan="3"></td><td align="center"><input type="button" value="Удалить все" id="clearSchedule"></td></tr>
+</table>
+</td></tr>
+<tr><td colspan="2"><small id="connectionInfo">Ожидание подключения…</small></td></tr>
+</table>
+</form>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getDatabase, ref, onValue, set, push, remove, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyB4qEQFA6A8i_8ycoTyS-9toESi4p2L22E",
+  authDomain: "keyfire-92b25.firebaseapp.com",
+  databaseURL: "https://keyfire-92b25-default-rtdb.firebaseio.com",
+  projectId: "keyfire-92b25",
+  storageBucket: "keyfire-92b25.firebasestorage.app",
+  messagingSenderId: "430822562912",
+  appId: "1:430822562912:web:a97c1bb88e0e0b21d87705",
+  measurementId: "G-GBP0T9DM1G"
+};
+
+const statusText = document.getElementById('statusText');
+const statusColor = document.getElementById('statusColor');
+const connectionInfo = document.getElementById('connectionInfo');
+const rowsEl = document.getElementById('rows');
+const scheduleRowsEl = document.getElementById('scheduleRows');
+const dayEl = document.getElementById('scheduleDay');
+const hourEl = document.getElementById('scheduleHour');
+const minuteEl = document.getElementById('scheduleMinute');
+
+for (let h=0; h<24; h++) {
+  const o=document.createElement('option'); o.value=String(h).padStart(2,'0'); o.textContent=o.value; hourEl.append(o);
+}
+for (let m=0; m<60; m++) {
+  const o=document.createElement('option'); o.value=String(m).padStart(2,'0'); o.textContent=o.value; minuteEl.append(o);
+}
+const dayNames = Object.fromEntries([...dayEl.options].map(o=>[o.value,o.textContent]));
+let db, accessRef, valuesRef, scheduleRef;
+let currentStatus = 'allowed';
+let schedules = {};
+let values = {};
+let applyingSchedule = false;
+let lastAppliedMinute = '';
+
+function renderStatus(status) {
+  currentStatus = status === 'blocked' ? 'blocked' : 'allowed';
+  statusText.textContent = currentStatus === 'blocked' ? 'Доступ закрыт' : 'Доступ разрешен';
+  statusColor.color = currentStatus === 'blocked' ? 'red' : 'green';
+}
+function renderValues(data) {
+  rowsEl.replaceChildren();
+  Object.entries(data || {}).forEach(([id, item]) => {
+    const tr=document.createElement('tr');
+    const k=document.createElement('td'), v=document.createElement('td'), d=document.createElement('td');
+    k.align=v.align=d.align='center';
+    const ki=document.createElement('input'); ki.type='text'; ki.size=16; ki.value=item.key || '';
+    const vi=document.createElement('input'); vi.type='text'; vi.size=20; vi.value=item.value || '';
+    const save=document.createElement('input'); save.type='button'; save.value='Сохранить';
+    save.addEventListener('click',()=>update(ref(db,`demo/accessControl/values/${id}`),{key:ki.value,value:vi.value}));
+    const del=document.createElement('input'); del.type='button'; del.value='Удалить';
+    del.addEventListener('click',()=>remove(ref(db,`demo/accessControl/values/${id}`)));
+    k.append(ki); v.append(vi); d.append(save,del); tr.append(k,v,d); rowsEl.append(tr);
+  });
+}
+function renderSchedules(data) {
+  scheduleRowsEl.replaceChildren();
+  Object.entries(data || {}).forEach(([id, item]) => {
+    const tr=document.createElement('tr');
+    const d=document.createElement('td'), t=document.createElement('td'), a=document.createElement('td'), x=document.createElement('td');
+    d.align=t.align=a.align=x.align='center';
+    d.textContent=dayNames[item.day] || '—';
+    t.textContent=`${item.hour}:${item.minute}`;
+    a.textContent=item.action === 'L' ? 'Заблокировать' : 'Разблокировать';
+    const del=document.createElement('input'); del.type='button'; del.value='Удалить';
+    del.addEventListener('click',()=>remove(ref(db,`demo/accessControl/schedule/${id}`)));
+    x.append(del); tr.append(d,t,a,x); scheduleRowsEl.append(tr);
+  });
+  schedules = data || {};
+}
+function dayMatches(day, date) {
+  const d=date.getDay(); // 0 — воскресенье
+  if (day === '8') return d>=1 && d<=5;
+  if (day === '9') return d===0 || d===6;
+  return Number(day) === (d===0 ? 7 : d);
+}
+async function checkSchedule() {
+  if (!db || applyingSchedule) return;
+  const now=new Date();
+  const minute=`${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${now.getMinutes()}`;
+  if (minute === lastAppliedMinute) return;
+  const due=Object.entries(schedules).filter(([,s]) =>
+    Number(s.hour)===now.getHours() &&
+    Number(s.minute)===now.getMinutes() &&
+    dayMatches(String(s.day),now)
+  );
+  if (!due.length) return;
+  // If multiple actions share a minute, the last entry in the database wins.
+  const [,event]=due[due.length-1];
+  lastAppliedMinute=minute;
+  applyingSchedule=true;
+  try {
+    await update(accessRef,{status:event.action==='L'?'blocked':'allowed',updatedAt:Date.now(),source:'schedule'});
+  } catch(e) {
+    connectionInfo.textContent='Не удалось применить расписание: '+e.message;
+  } finally { applyingSchedule=false; }
+}
+
+document.getElementById('add').addEventListener('click', async()=>{
+  await set(push(valuesRef),{key:'',value:''});
+});
+document.getElementById('addSchedule').addEventListener('click', async()=>{
+  await set(push(scheduleRef),{
+    day:dayEl.value, hour:hourEl.value, minute:minuteEl.value,
+    action:document.getElementById('scheduleAction').value
+  });
+});
+document.getElementById('clearSchedule').addEventListener('click',()=>remove(scheduleRef));
+document.getElementById('block').addEventListener('click',()=>update(accessRef,{status:'blocked',updatedAt:Date.now(),source:'manual'}));
+document.getElementById('unblock').addEventListener('click',()=>update(accessRef,{status:'allowed',updatedAt:Date.now(),source:'manual'}));
+document.getElementById('changePassword').addEventListener('click',e=>{
+  e.preventDefault(); const f=document.querySelector('input[name="password"]'); f.type='text'; f.focus(); f.select();
+});
+
+try {
+  const app=initializeApp(firebaseConfig);
+  const auth=getAuth(app);
+  await signInAnonymously(auth);
+  db=getDatabase(app);
+  accessRef=ref(db,'demo/accessControl');
+  valuesRef=ref(db,'demo/accessControl/values');
+  scheduleRef=ref(db,'demo/accessControl/schedule');
+  onValue(ref(db,'demo/accessControl/status'), snap=>renderStatus(snap.val() || 'allowed'), err=>{
+    connectionInfo.textContent='Ошибка чтения статуса: '+err.message;
+  });
+  onValue(valuesRef,snap=>{values=snap.val()||{};renderValues(values);},err=>{
+    connectionInfo.textContent='Ошибка чтения значений: '+err.message;
+  });
+  onValue(scheduleRef,snap=>renderSchedules(snap.val()||{}),err=>{
+    connectionInfo.textContent='Ошибка чтения расписания: '+err.message;
+  });
+  connectionInfo.textContent='Firebase подключён. Изменения синхронизируются в реальном времени.';
+  window.setInterval(checkSchedule,1000);
+} catch(error) {
+  statusText.textContent='Нет подключения';
+  statusColor.color='red';
+  connectionInfo.textContent='Ошибка Firebase: '+error.message+' Проверь Anonymous Authentication и правила Realtime Database.';
+}
+</script>
+</body>
+</html>
